@@ -139,8 +139,9 @@ def evaluate_asset_strategy(
     df_htf_raw: pd.DataFrame,
     live_price: float,
     cfg: MultiBotConfig,
+    underlying_type: str = "",
 ) -> AssetSignalPlan:
-    asset_group, priority_bonus = classify_asset_group(symbol)
+    asset_group, priority_bonus = classify_asset_group(symbol, underlying_type)
     df_ltf = enrich_indicators(df_ltf_raw)
     df_htf = enrich_indicators(df_htf_raw)
 

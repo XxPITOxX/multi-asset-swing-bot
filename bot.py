@@ -50,7 +50,8 @@ def scan_all_watchlist(
             df_ltf = client.fetch_ohlcv_df(sym, cfg.timeframe, limit=210)
             df_htf = client.fetch_ohlcv_df(sym, cfg.htf_timeframe, limit=210)
             px = live_prices.get(sym, 0.0)
-            plan = evaluate_asset_strategy(sym, df_ltf, df_htf, px, cfg)
+            utype = str(((client.markets.get(sym) or {}).get("info") or {}).get("underlyingType") or "")
+            plan = evaluate_asset_strategy(sym, df_ltf, df_htf, px, cfg, underlying_type=utype)
             plans.append(plan)
         except Exception as exc:
             logger.warning(f"[{sym}] Bỏ qua lần quét này do lỗi dữ liệu: {exc}")
@@ -227,12 +228,17 @@ def run_portfolio_loop(
     client: MultiAssetFuturesClient, cfg: MultiBotConfig, logger: logging.Logger
 ) -> None:
     env_label = "DEMO (demo.binance.com)" if cfg.demo_mode else "MAINNET (TIỀN THẬT)"
-    client.initialize()
+    init_info = client.initialize()
     logger.info(
         f"Khởi động Multi-Asset Swing Bot v2 [{env_label}] | "
         f"Theo dõi {len(client.valid_watchlist)} tài sản: {', '.join(s.split('/')[0] for s in client.valid_watchlist)} | "
         f"Tối đa {cfg.max_concurrent_positions} lệnh x{cfg.leverage}"
     )
+    if init_info["skipped_symbols"]:
+        skipped_msg = ", ".join(f"{s} ({r})" for s, r in init_info["skipped_symbols"])
+        logger.warning(
+            f"Tạm bỏ qua {len(init_info['skipped_symbols'])} mã chưa hỗ trợ trên môi trường [{env_label}]: {skipped_msg}"
+        )
 
     last_logged_candle_ts = None
     symbol_cooldown_until: dict[str, float] = {}

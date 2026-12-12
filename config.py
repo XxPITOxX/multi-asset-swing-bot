@@ -15,17 +15,22 @@ def _get_bool(key: str, default: bool) -> bool:
     return val.strip().lower() in ("1", "true", "yes", "on")
 
 
-def classify_asset_group(symbol: str) -> tuple[str, float]:
+def classify_asset_group(symbol: str, underlying_type: str = "") -> tuple[str, float]:
     """
     Phân nhóm tài sản và điểm cộng ưu tiên danh mục (0 - 10 điểm) theo thứ tự ưu tiên:
-    BTC / ETH -> XAU (Vàng) -> TradFi (NVDA, SPY, QQQ, TSLA, MU...) -> Khác.
+    BTC / ETH -> XAU (Vàng) -> Crypto Top (SOL...) -> TradFi (NVDA, SPY, QQQ, TSLA, MU, ANT, SNDK, SPCX...) -> Khác.
+    Tự động nhận diện cả theo `underlyingType` từ API Binance (`EQUITY`, `HK_EQUITY`, `COMMODITY`, `INDEX`).
     """
     base = symbol.split("/")[0].upper()
+    utype = (underlying_type or "").upper()
+
     if base in ("BTC", "ETH"):
         return "CRYPTO_CORE", 10.0
-    if base in ("XAU", "XAG", "XPT", "XPD"):
+    if base in ("XAU", "XAG", "XPT", "XPD") or utype == "COMMODITY":
         return "COMMODITY", 9.0
-    if base in (
+    if base in ("SOL", "BNB", "XRP"):
+        return "CRYPTO_TOP", 8.5
+    if utype in ("EQUITY", "HK_EQUITY", "INDEX") or base in (
         "NVDA",
         "SPY",
         "QQQ",
@@ -40,6 +45,11 @@ def classify_asset_group(symbol: str) -> tuple[str, float]:
         "MSTR",
         "PLTR",
         "SOXL",
+        "ANT",
+        "SNDK",
+        "SPCX",
+        "SKHYNIX",
+        "SAMSUNG",
     ):
         return "TRADFI", 8.0
     return "OTHER", 5.0
