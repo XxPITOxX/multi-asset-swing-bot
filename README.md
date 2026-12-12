@@ -7,9 +7,9 @@ Phiên bản nâng cấp hoàn toàn độc lập dùng cho danh mục **Đa Tà
 ## 1. Những tính năng cốt lõi
 
 1. **Rổ tài sản ưu tiên đa dạng (`WATCHLIST`):**
-   - **Crypto chủ lực:** `BTC/USDT:USDT`, `ETH/USDT:USDT`
+   - **Crypto chủ lực:** `BTC/USDT:USDT`, `ETH/USDT:USDT`, `SOL/USDT:USDT`
    - **Vàng / Hàng hóa:** `XAU/USDT:USDT`
-   - **TradFi Perpetuals (Cổ phiếu & ETF Mỹ trên Binance Futures):** `NVDA`, `SPY`, `QQQ`, `TSLA`, `MU` *(có thể thêm/bớt trực tiếp trong `.env`)*.
+   - **TradFi Perpetuals (Cổ phiếu & ETF Mỹ trên Binance Futures):** `NVDA`, `SPY`, `QQQ`, `TSLA`, `MU`, `ANT`, `SNSK` *(có thể thêm/bớt trực tiếp trong `.env`)*.
 
 2. **Tự động đọc số dư & Khóa chặt trong Ví USD-M Futures (Không đụng ví khác):**
    - Bot chỉ kết nối tới phân hệ `USD-M Futures` (`defaultType='future'`), **không chứa bất kỳ lệnh chuyển tiền nội bộ (transfer) nào** -> tuyệt đối không bao giờ rút hay đụng tới tài sản ở ví Spot, Funding hay Earn.
