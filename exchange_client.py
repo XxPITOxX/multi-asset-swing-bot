@@ -35,6 +35,7 @@ class MultiAssetFuturesClient:
             self.exchange.enable_demo_trading(True)
 
         self.markets: dict = {}
+        self.leverage_tiers: dict = {}
         self.valid_watchlist: list[str] = []
         self.skipped_symbols: list[tuple[str, str]] = []
         self.hedged_mode: bool = False
@@ -63,6 +64,16 @@ class MultiAssetFuturesClient:
                 self.skipped_symbols.append((sym, f"Trạng thái sàn={status}"))
                 continue
             self.valid_watchlist.append(sym)
+
+        # Đọc bảng giới hạn trần khối lượng theo từng mức đòn bẩy (Leverage Brackets) của Binance
+        if self.valid_watchlist:
+            try:
+                self.leverage_tiers = self.exchange.fetch_leverage_tiers(self.valid_watchlist)
+            except Exception as exc:
+                logger.warning(f"Không tải được bảng leverage tiers (sẽ dùng hạn mức mặc định): {exc}")
+                self.leverage_tiers = {}
+
+        for sym in self.valid_watchlist:
             self._ensure_symbol_leverage_and_margin(sym)
 
         return {
@@ -72,9 +83,37 @@ class MultiAssetFuturesClient:
             "skipped_symbols": self.skipped_symbols,
         }
 
+    def get_effective_leverage_and_max_notional(
+        self, symbol: str
+    ) -> tuple[int, Optional[float]]:
+        """
+        Tra cứu bảng Leverage Bracket của Binance cho từng mã (vd: TSLA ở x5 tối đa 5,000 USDT):
+        - Nếu mã có trần đòn bẩy tối đa thấp hơn cấu hình, tự hạ về mức tối đa sàn cho phép.
+        - Trả về `(effective_leverage, max_notional_usdt)` để tự động kẹp khối lượng không bao giờ dính lỗi -2027.
+        """
+        tiers = self.leverage_tiers.get(symbol) or []
+        if not tiers:
+            return self.cfg.leverage, None
+
+        max_supported_lev = max(
+            int(float(t.get("maxLeverage") or 1)) for t in tiers
+        )
+        eff_lev = min(self.cfg.leverage, max(1, max_supported_lev))
+
+        eligible_caps = [
+            float(t["maxNotional"])
+            for t in tiers
+            if float(t.get("maxLeverage") or 0) >= eff_lev
+            and t.get("maxNotional") is not None
+        ]
+        max_notional = max(eligible_caps) if eligible_caps else None
+        return eff_lev, max_notional
+
     def _ensure_symbol_leverage_and_margin(self, symbol: str) -> None:
         if symbol in self._configured_symbols:
             return
+
+        eff_lev, _ = self.get_effective_leverage_and_max_notional(symbol)
 
         try:
             self.exchange.set_margin_mode(self.cfg.margin_mode, symbol)
@@ -88,11 +127,10 @@ class MultiAssetFuturesClient:
                 logger.warning(f"[{symbol}] Lưu ý set margin mode: {msg}")
 
         try:
-            self.exchange.set_leverage(self.cfg.leverage, symbol)
+            self.exchange.set_leverage(eff_lev, symbol)
+            self._configured_symbols.add(symbol)
         except Exception as exc:
-            logger.warning(f"[{symbol}] Lưu ý set leverage x{self.cfg.leverage}: {exc}")
-
-        self._configured_symbols.add(symbol)
+            logger.warning(f"[{symbol}] Lưu ý set leverage x{eff_lev}: {exc}")
 
     def get_symbol_limits(self, symbol: str) -> tuple[float, float]:
         m = self.markets.get(symbol) or {}
@@ -176,9 +214,20 @@ class MultiAssetFuturesClient:
     def calculate_symbol_quantities(
         self, symbol: str, entry_price: float, slot_margin_usdt: float
     ) -> dict:
-        """Tính khối lượng chuẩn precision cho từng mã (BTC, ETH, XAU, NVDA...) và tách TP1/TP2."""
+        """
+        Tính khối lượng chuẩn precision cho từng mã (BTC, ETH, XAU, NVDA, TSLA...) và tách TP1/TP2.
+        Tự động kẹp khối lượng theo trần Leverage Bracket của sàn (95% maxNotional) để tránh lỗi -2027.
+        """
         min_notional, min_amount = self.get_symbol_limits(symbol)
-        target_notional = slot_margin_usdt * self.cfg.leverage
+        eff_lev, bracket_max_notional = self.get_effective_leverage_and_max_notional(symbol)
+        target_notional = slot_margin_usdt * eff_lev
+
+        capped_by_bracket = False
+        if bracket_max_notional is not None:
+            safe_bracket_cap = round(bracket_max_notional * 0.95, 2)
+            if target_notional > safe_bracket_cap:
+                target_notional = safe_bracket_cap
+                capped_by_bracket = True
 
         if target_notional < min_notional:
             return {
@@ -199,9 +248,14 @@ class MultiAssetFuturesClient:
             total_qty = self.round_amount(symbol, total_qty + min_amount)
 
         actual_notional = round(total_qty * entry_price, 2)
-        actual_margin = round(actual_notional / self.cfg.leverage, 2)
+        actual_margin = round(actual_notional / eff_lev, 2)
 
-        # Đảm bảo làm tròn lên không vượt quá 115% margin cho phép của slot
+        # Đảm bảo làm tròn lên không vượt trần bracket của sàn và không vượt quá 115% margin slot
+        if bracket_max_notional is not None and actual_notional >= bracket_max_notional:
+            total_qty = self.round_amount(symbol, max(min_amount, total_qty - min_amount))
+            actual_notional = round(total_qty * entry_price, 2)
+            actual_margin = round(actual_notional / eff_lev, 2)
+
         if actual_margin > max(slot_margin_usdt * 1.15, slot_margin_usdt + 1.0):
             return {
                 "tradable": False,
@@ -228,6 +282,9 @@ class MultiAssetFuturesClient:
         return {
             "tradable": True,
             "min_notional": min_notional,
+            "effective_leverage": eff_lev,
+            "bracket_max_notional": bracket_max_notional,
+            "capped_by_bracket": capped_by_bracket,
             "actual_margin_usdt": actual_margin,
             "actual_notional_usdt": actual_notional,
             "total_qty": total_qty,
@@ -379,9 +436,14 @@ class MultiAssetFuturesClient:
         total_qty = sizing["total_qty"]
         entry_order_side = "buy" if pos_side.upper() == "LONG" else "sell"
 
+        cap_note = (
+            f" | Đã tự kẹp theo trần sàn {sizing['bracket_max_notional']:.0f}$ @ x{sizing['effective_leverage']}"
+            if sizing.get("capped_by_bracket")
+            else ""
+        )
         logger.info(
             f"[{symbol}] Gửi lệnh {pos_side} {total_qty} (~{sizing['actual_notional_usdt']} USDT | "
-            f"Margin ~{sizing['actual_margin_usdt']} USDT | Score={score})..."
+            f"Margin ~{sizing['actual_margin_usdt']} USDT{cap_note} | Score={score})..."
         )
         entry_order = self.exchange.create_order(
             symbol=symbol,
