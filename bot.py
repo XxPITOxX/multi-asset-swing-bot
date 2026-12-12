@@ -197,16 +197,25 @@ def run_demo_test_order(
     pos_side = side.upper()
     sl, tp1, tp2, sl_p, tp1_p, tp2_p = calculate_sl_tp_levels(pos_side, live_price, atr_val, cfg)
 
-    res = client.open_position_with_sl_tp(
-        symbol=symbol,
-        pos_side=pos_side,
-        entry_ref_price=live_price,
-        slot_margin_usdt=slot_margin,
-        sl_price=sl,
-        tp1_price=tp1,
-        tp2_price=tp2,
-        score=plan.score,
-    )
+    try:
+        res = client.open_position_with_sl_tp(
+            symbol=symbol,
+            pos_side=pos_side,
+            entry_ref_price=live_price,
+            slot_margin_usdt=slot_margin,
+            sl_price=sl,
+            tp1_price=tp1,
+            tp2_price=tp2,
+            score=plan.score,
+        )
+    except Exception as exc:
+        if "-4411" in str(exc) or "TradFi-Perps agreement" in str(exc):
+            logger.error(
+                f"[{symbol}] Tài khoản chưa ký điều khoản 'TradFi-Perps Agreement' trên web Binance (mã -4411). "
+                f"Hãy mở cặp {symbol.split('/')[0]}USDT trên web Binance Futures -> bấm tích đồng ý hợp đồng TradFi 1 lần là đặt lệnh được ngay!"
+            )
+            return
+        raise
     logger.info(
         f"[TEST DEMO THÀNH CÔNG] {symbol} {pos_side} {res['sizing']['total_qty']} | "
         f"Margin ~{res['sizing']['actual_margin_usdt']} USDT | "
@@ -226,6 +235,8 @@ def run_portfolio_loop(
     )
 
     last_logged_candle_ts = None
+    symbol_cooldown_until: dict[str, float] = {}
+    tradfi_agreement_cooldown_until: float = 0.0
 
     while True:
         try:
@@ -266,11 +277,18 @@ def run_portfolio_loop(
 
                 plans = scan_all_watchlist(client, cfg, logger)
 
-                # Lọc ra các ứng viên có tín hiệu LONG/SHORT và chưa có vị thế mở
+                # Lọc ra các ứng viên có tín hiệu LONG/SHORT, chưa mở vị thế và không nằm trong thời gian tạm hoãn
+                now_ts = time.time()
                 candidates = [
                     p
                     for p in plans
-                    if p.action in ("LONG", "SHORT") and p.symbol not in active_positions
+                    if p.action in ("LONG", "SHORT")
+                    and p.symbol not in active_positions
+                    and now_ts >= symbol_cooldown_until.get(p.symbol, 0.0)
+                    and not (
+                        p.asset_group == "TRADFI"
+                        and now_ts < tradfi_agreement_cooldown_until
+                    )
                 ]
                 # Đã được sắp xếp giảm dần theo Score tối ưu từ scan_all_watchlist
 
@@ -299,16 +317,34 @@ def run_portfolio_loop(
                         f"CHỌN KÈO TỐI ƯU #{opened_this_round + 1} [{cand.symbol} - {cand.action}] "
                         f"Score={cand.score}/100: {cand.reason}"
                     )
-                    res = client.open_position_with_sl_tp(
-                        symbol=cand.symbol,
-                        pos_side=cand.action,
-                        entry_ref_price=cand.entry_price,
-                        slot_margin_usdt=slot_margin,
-                        sl_price=cand.sl_price,
-                        tp1_price=cand.tp1_price,
-                        tp2_price=cand.tp2_price,
-                        score=cand.score,
-                    )
+                    try:
+                        res = client.open_position_with_sl_tp(
+                            symbol=cand.symbol,
+                            pos_side=cand.action,
+                            entry_ref_price=cand.entry_price,
+                            slot_margin_usdt=slot_margin,
+                            sl_price=cand.sl_price,
+                            tp1_price=cand.tp1_price,
+                            tp2_price=cand.tp2_price,
+                            score=cand.score,
+                        )
+                    except Exception as order_exc:
+                        err_str = str(order_exc)
+                        if "-4411" in err_str or "TradFi-Perps agreement" in err_str:
+                            tradfi_agreement_cooldown_until = time.time() + 600.0
+                            symbol_cooldown_until[cand.symbol] = time.time() + 600.0
+                            logger.warning(
+                                f"[{cand.symbol}] Tài khoản chưa ký điều khoản 'TradFi-Perps Agreement' trên web Binance (-4411) -> "
+                                f"Tạm bỏ qua nhóm TradFi 10 phút để nhường slot cho BTC/ETH/XAU! "
+                                f"(Hãy mở 1 mã cổ phiếu như MUUSDT/NVDAUSDT trên web Binance và bấm Agree 1 lần)."
+                            )
+                        else:
+                            symbol_cooldown_until[cand.symbol] = time.time() + 300.0
+                            logger.error(
+                                f"[{cand.symbol}] Không mở được lệnh ({err_str}) -> Tạm bỏ qua 5 phút và xét kèo tiếp theo."
+                            )
+                        continue
+
                     logger.info(
                         f"[{cand.symbol}] ĐÃ KHỚP {cand.action} {res['sizing']['total_qty']} | "
                         f"SL={res['state']['sl_price']} | TP1={res['state']['tp1_price']} | TP2={res['state']['tp2_price']}"
